@@ -1,0 +1,4 @@
+# Godot: caché e importaciones (se regeneran)
+.godot/
+# Versión web exportada (se sube aparte a itch.io)
+build/

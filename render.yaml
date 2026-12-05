@@ -1,0 +1,9 @@
+# Configuración para Render (render.com): crea el servidor online gratis a partir
+# del Dockerfile. En Render: New > Blueprint > elegir este repositorio.
+services:
+  - type: web
+    name: bazas-server
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    autoDeploy: true
