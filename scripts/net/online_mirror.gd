@@ -21,6 +21,8 @@ var first_known_round: int = 1
 ## {t:"bid", p, v, auto} o {t:"play", p, card: CardData, auto}.
 var queue: Array = []
 var connected: Array = []
+## true = la IA juega en lugar de ese jugador (se desconectó o salió).
+var ai: Array = []
 
 
 func _init(p_names: Array, p_my_seat: int) -> void:
@@ -29,6 +31,7 @@ func _init(p_names: Array, p_my_seat: int) -> void:
 	n = names.size()
 	for i in n:
 		connected.append(true)
+		ai.append(false)
 
 
 func local_id(seat: int) -> int:
@@ -63,7 +66,7 @@ func handle_message(msg: Dictionary) -> void:
 		"act":
 			queue.append(_to_local(msg["a"], bool(msg.get("auto", false))))
 		"presence":
-			_set_connected(msg["connected"])
+			_set_presence(msg)
 
 
 ## Para reconectar: carga todo lo jugado. Se aplica después con catch_up().
@@ -73,13 +76,16 @@ func load_sync(msg: Dictionary) -> void:
 	handle_message(hand_msg)
 	for a in msg["log"]:
 		queue.append(_to_local(a, false))
-	if msg.has("connected"):
-		_set_connected(msg["connected"])
+	_set_presence(msg)
 
 
-func _set_connected(list: Array) -> void:
+func _set_presence(msg: Dictionary) -> void:
+	var list: Array = msg.get("connected", [])
 	for seat in list.size():
 		connected[local_id(seat)] = bool(list[seat])
+	var ai_list: Array = msg.get("ai", [])
+	for seat in ai_list.size():
+		ai[local_id(seat)] = bool(ai_list[seat])
 
 
 func _to_local(a: Dictionary, auto: bool) -> Dictionary:
