@@ -13,12 +13,15 @@ enum Phase { LOBBY, PLAYING, FINISHED }
 ## su lugar (se avisa a todos). Si vuelve, retoma su lugar. Si sale con el botón,
 ## la IA lo reemplaza enseguida.
 const AI_TAKEOVER_MS := 15000
+## En la sala de espera, si alguien pierde la conexión (por ejemplo, salió del
+## navegador para mandar el código por WhatsApp) se le guarda el lugar este tiempo.
+const LOBBY_GRACE_MS := 3 * 60 * 1000
 const CODE_LETTERS := "ABCDEFGHJKLMNPQRSTUVWXYZ"  # sin I ni O, que se confunden
 
 var code: String
 var phase: Phase = Phase.LOBBY
 ## Un asiento: { name, token, peer (-1 = desconectado), since (ms del último cambio),
-## ai (true = la IA juega en su lugar) }
+## ai (true = la IA juega en su lugar), ready (en la sala de espera: tocó "Estoy listo") }
 var seats: Array[Dictionary] = []
 var host: int = 0
 var gm: GameManager = null
@@ -58,7 +61,8 @@ func add_player(player_name: String, peer: int, token: String, now: int) -> Stri
 		return "La partida de esta sala ya empezó."
 	if seats.size() >= GameConfig.MAX_PLAYERS:
 		return "La sala está llena (máximo %d)." % GameConfig.MAX_PLAYERS
-	seats.append({"name": _unique_name(player_name), "token": token, "peer": peer, "since": now, "ai": false})
+	seats.append({"name": _unique_name(player_name), "token": token, "peer": peer, "since": now,
+		"ai": false, "ready": false})
 	send.call(peer, {"t": "joined", "code": code, "token": token})
 	_broadcast_lobby()
 	return ""
@@ -86,17 +90,17 @@ func rejoin(token: String, peer: int, now: int) -> bool:
 	return true
 
 
-## Se cortó la conexión. En la sala de espera se libera el lugar; en partida se
-## guarda el asiento: si no vuelve en AI_TAKEOVER_MS, juega la IA (ver tick).
+## Se cortó la conexión. Se guarda el asiento: en la sala de espera, hasta
+## LOBBY_GRACE_MS; en partida, si no vuelve en AI_TAKEOVER_MS juega la IA (ver tick).
 func on_disconnect(peer: int, now: int) -> void:
 	var seat := _seat_of_peer(peer)
 	if seat < 0:
 		return
-	if phase == Phase.LOBBY:
-		_remove_seat(seat)
-		return
 	seats[seat]["peer"] = -1
 	seats[seat]["since"] = now
+	if phase == Phase.LOBBY:
+		_broadcast_lobby()
+		return
 	if phase == Phase.PLAYING:
 		_notice("%s perdió la conexión. Si no vuelve en %d segundos, la IA juega en su lugar." % [
 			seats[seat]["name"], AI_TAKEOVER_MS / 1000])
@@ -108,8 +112,11 @@ func leave(peer: int, now: int) -> void:
 	var seat := _seat_of_peer(peer)
 	if seat < 0:
 		return
-	if phase != Phase.PLAYING:
-		on_disconnect(peer, now)
+	if phase == Phase.LOBBY:
+		_remove_seat(seat)  # salió a propósito: se libera el lugar
+		return
+	if phase == Phase.FINISHED:
+		on_disconnect(peer, now)  # la revancha deja afuera a los desconectados
 		return
 	seats[seat]["peer"] = -1
 	seats[seat]["since"] = now
@@ -117,6 +124,28 @@ func leave(peer: int, now: int) -> void:
 	_notice("%s salió de la partida. La IA juega en su lugar." % seats[seat]["name"])
 	_broadcast_presence()
 	_run_ai_seats()
+
+
+## Sala de espera: el jugador marca (o desmarca) que está listo para empezar.
+func set_ready(peer: int, value: bool) -> String:
+	var seat := _seat_of_peer(peer)
+	if seat < 0:
+		return "No estás en esta sala."
+	if phase != Phase.LOBBY:
+		return ""
+	seats[seat]["ready"] = value
+	_broadcast_lobby()
+	return ""
+
+
+## Nombres de los que todavía no están listos (o no están conectados). El
+## anfitrión no cuenta: él decide cuándo empezar.
+func not_ready_names() -> Array:
+	var out: Array = []
+	for i in seats.size():
+		if i != host and (not seats[i]["ready"] or seats[i]["peer"] < 0):
+			out.append(seats[i]["name"])
+	return out
 
 
 func has_peer(peer: int) -> bool:
@@ -151,9 +180,14 @@ func start(peer: int) -> String:
 				_remove_seat(i)
 	if seats.size() < GameConfig.MIN_PLAYERS:
 		return "Hacen falta al menos %d jugadores." % GameConfig.MIN_PLAYERS
+	if phase == Phase.LOBBY:
+		var waiting := not_ready_names()
+		if not waiting.is_empty():
+			return "Falta que estén listos: %s." % ", ".join(waiting)
 	var players: Array[PlayerData] = []
 	for i in seats.size():
 		seats[i]["ai"] = false
+		seats[i]["ready"] = false
 		players.append(PlayerData.new(i, seats[i]["name"], PlayerData.PlayerType.HUMAN))
 	gm = GameManager.new(GameConfig.new(), _deck_seed)
 	var err := gm.start_game(players)
@@ -191,6 +225,12 @@ func handle_action(peer: int, msg: Dictionary) -> String:
 ## Llamar seguido (por ejemplo, cada segundo): la IA toma el lugar de quien está
 ## desconectado hace rato, y juega si le toca.
 func tick(now: int) -> void:
+	if phase == Phase.LOBBY:
+		# Sala de espera: se libera el lugar de quien no volvió a tiempo.
+		for i in range(seats.size() - 1, -1, -1):
+			if seats[i]["peer"] < 0 and now - seats[i]["since"] >= LOBBY_GRACE_MS:
+				_remove_seat(i)
+		return
 	if phase != Phase.PLAYING:
 		return
 	var changed := false
@@ -322,7 +362,7 @@ func _sync_message(seat: int) -> Dictionary:
 func _broadcast_lobby() -> void:
 	var list: Array = []
 	for s in seats:
-		list.append({"name": s["name"], "connected": s["peer"] >= 0})
+		list.append({"name": s["name"], "connected": s["peer"] >= 0, "ready": s["ready"]})
 	for i in seats.size():
 		_send_seat(i, {"t": "lobby", "players": list, "host": host, "you": i})
 

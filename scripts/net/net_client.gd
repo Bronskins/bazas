@@ -7,11 +7,17 @@ signal message_received(msg: Dictionary)
 ## true al conectar (también al reconectar), false al perder la conexión.
 signal connection_changed(connected: bool)
 
-## Dirección del servidor publicado (wss://...). Vacía hasta subirlo a internet.
-const PRODUCTION_URL := ""
+## Dirección del servidor publicado en Render (ver bazas_servidor/README.md).
+const PRODUCTION_URL := "wss://bazas.onrender.com"
 const LOCAL_URL := "ws://localhost:%d" % NetProtocol.DEFAULT_PORT
 const RETRY_SECONDS := 2.0
-const PING_SECONDS := 20.0
+const PING_SECONDS := 5.0
+## Si no llega nada del servidor en este tiempo, la conexión está muerta aunque
+## figure abierta (pasa en celulares al volver de otra app): se reconecta.
+const DEAD_SECONDS := 15.0
+## Al volver al juego (desde WhatsApp, por ejemplo) el servidor tiene este tiempo
+## para contestar un ping; si no contesta, se reconecta enseguida.
+const WAKE_CHECK_SECONDS := 4.0
 
 var url: String = ""
 var keep_connected: bool = false
@@ -19,6 +25,9 @@ var _ws: WebSocketPeer = null
 var _open: bool = false
 var _retry_in: float = -1.0
 var _ping_in: float = PING_SECONDS
+## Segundos desde el último mensaje recibido.
+var _silent_for: float = 0.0
+var _last_wall: float = 0.0
 
 
 ## Dónde está el servidor: --server=URL en la línea de comandos o ?server=URL en la
@@ -89,11 +98,25 @@ func _process(delta: float) -> void:
 			if not _open:
 				_open = true
 				_ping_in = PING_SECONDS
+				_silent_for = 0.0
 				connection_changed.emit(true)
+			# Si el reloj saltó, la app estuvo congelada (otra app, pantalla bloqueada):
+			# ese tiempo no cuenta como silencio, pero hay que comprobar la conexión ya.
+			var wall := Time.get_unix_time_from_system()
+			if _last_wall > 0.0 and wall - _last_wall > 3.0:
+				_wake_check()
+			_last_wall = wall
+			_silent_for += minf(delta, 1.0)
 			while _ws != null and _ws.get_available_packet_count() > 0:
+				_silent_for = 0.0
 				var msg := NetProtocol.decode(_ws.get_packet().get_string_from_utf8())
 				if not msg.is_empty() and msg["t"] != "pong":
 					message_received.emit(msg)
+			if _ws == null:
+				return
+			if _silent_for >= DEAD_SECONDS:
+				_drop_dead_socket()
+				return
 			_ping_in -= delta
 			if _ping_in <= 0.0:
 				_ping_in = PING_SECONDS
@@ -105,3 +128,26 @@ func _process(delta: float) -> void:
 				connection_changed.emit(false)
 			if keep_connected:
 				_retry_in = RETRY_SECONDS
+
+
+## La conexión figura abierta pero no responde: se tira y se abre otra. Al
+## reconectar, OnlineLobby vuelve a pedir el estado de la sala (rejoin).
+func _drop_dead_socket() -> void:
+	_ws.close()
+	_ws = null
+	_open = false
+	connection_changed.emit(false)
+	if keep_connected:
+		_retry_in = 0.0
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_FOCUS_IN or what == NOTIFICATION_APPLICATION_RESUMED:
+		_wake_check()
+
+
+## Volvió al juego: comprobar enseguida que la conexión sigue viva.
+func _wake_check() -> void:
+	if _open:
+		send({"t": "ping"})
+		_silent_for = maxf(_silent_for, DEAD_SECONDS - WAKE_CHECK_SECONDS)

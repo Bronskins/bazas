@@ -8,10 +8,15 @@ const MAX_ROOMS := 200
 const HANDSHAKE_TIMEOUT_MS := 10000
 ## Una sala sin nadie conectado se borra después de este tiempo.
 const ROOM_TTL_MS := 15 * 60 * 1000
+## Los clientes mandan "ping" seguido. Si una conexión no manda nada en este
+## tiempo, está muerta (pasa con celulares que suspenden el navegador sin cerrar
+## el socket): se la cierra para que la sala la vea desconectada.
+const SILENT_TIMEOUT_MS := 45000
 
 var _tcp := TCPServer.new()
 var _peers: Dictionary = {}  # id -> WebSocketPeer
 var _peer_opened_at: Dictionary = {}  # id -> ms (para el tiempo de conexión)
+var _peer_last_rx: Dictionary = {}  # id -> ms del último mensaje recibido
 var _peer_room: Dictionary = {}  # id -> código de sala
 var _rooms: Dictionary = {}  # código -> NetRoom
 var _next_peer_id := 1
@@ -35,15 +40,22 @@ func _process(delta: float) -> void:
 		ws.accept_stream(conn)
 		_peers[_next_peer_id] = ws
 		_peer_opened_at[_next_peer_id] = now
+		_peer_last_rx[_next_peer_id] = now
 		_next_peer_id += 1
 
 	for id in _peers.keys():
 		var ws: WebSocketPeer = _peers[id]
 		ws.poll()
+		# Leer lo recibido antes de mirar el estado: si el cliente mandó "leave" y
+		# cerró enseguida, primero hay que procesar el "leave".
+		while ws.get_available_packet_count() > 0:
+			_peer_last_rx[id] = now
+			_on_text(id, ws.get_packet().get_string_from_utf8(), now)
 		match ws.get_ready_state():
 			WebSocketPeer.STATE_OPEN:
-				while ws.get_available_packet_count() > 0:
-					_on_text(id, ws.get_packet().get_string_from_utf8(), now)
+				if now - _peer_last_rx[id] > SILENT_TIMEOUT_MS:
+					ws.close()
+					_on_closed(id, now)
 			WebSocketPeer.STATE_CONNECTING:
 				if now - _peer_opened_at[id] > HANDSHAKE_TIMEOUT_MS:
 					ws.close()
@@ -119,6 +131,12 @@ func _on_text(id: int, text: String, now: int) -> void:
 			var err := room.start(id)
 			if err != "":
 				_error(id, err)
+		"ready":
+			if room == null:
+				return
+			var err := room.set_ready(id, bool(msg.get("v", true)))
+			if err != "":
+				_error(id, err)
 		"bid", "play":
 			if room == null:
 				return
@@ -136,7 +154,12 @@ func _leave_current(id: int, now: int) -> void:
 	_peer_room.erase(id)
 
 
+## Se cortó la conexión (no es lo mismo que salir con el botón: puede volver).
 func _on_closed(id: int, now: int) -> void:
-	_leave_current(id, now)
+	var room: NetRoom = _rooms.get(_peer_room.get(id, ""))
+	if room != null:
+		room.on_disconnect(id, now)
+	_peer_room.erase(id)
 	_peers.erase(id)
 	_peer_opened_at.erase(id)
+	_peer_last_rx.erase(id)

@@ -7,19 +7,26 @@ extends RefCounted
 ##   {t:"create", name}                 crear sala (quien la crea es el anfitrión)
 ##   {t:"join", code, name}             entrar a una sala que todavía no empezó
 ##   {t:"rejoin", code, token}          volver a la sala después de un corte
-##   {t:"start"}                        el anfitrión empieza la partida (2 a 4 personas)
+##   {t:"ready", v}                     sala de espera: v=true "estoy listo", false lo desmarca
+##   {t:"start"}                        el anfitrión empieza la partida (2 a 4 personas,
+##                                      todos los demás listos; en la revancha no hace falta)
 ##   {t:"bid", v}  {t:"play", c}        apuesta / carta jugada (id de carta)
-##   {t:"leave"}  {t:"ping"}
+##   {t:"leave"}  {t:"ping"}            el cliente manda "ping" cada 5 s; el servidor
+##                                      cierra las conexiones que pasan 45 s sin mandar nada
 ##
 ## Servidor -> cliente:
 ##   {t:"joined", code, token}          entraste a la sala (guardar el token para volver)
-##   {t:"lobby", players:[{name, connected}], host, you}   sala antes de empezar
+##   {t:"lobby", players:[{name, connected, ready}], host, you}   sala antes de empezar
 ##   {t:"start", names, seat}           empezó la partida; seat = tu asiento
 ##   {t:"hand", round, cards}           tus cartas de la ronda (1-based)
 ##   {t:"act", a, auto}                 una jugada aceptada (de cualquiera, también tuya)
-##   {t:"sync", names, seat, log, hand} reconexión en mitad de partida: todo lo jugado
-##   {t:"presence", connected:[bool]}   quién está conectado
+##   {t:"sync", names, seat, log, hand, connected, ai}  reconexión: todo lo jugado
+##   {t:"presence", connected:[bool], ai:[bool]}  quién está conectado y a quién reemplaza la IA
+##   {t:"notice", msg}                  aviso para mostrar (alguien se fue, volvió...)
 ##   {t:"error", msg}  {t:"pong"}
+##
+## Diferencia entre "leave" y cortar la conexión: con "leave" la IA reemplaza al
+## jugador enseguida; si se corta, tiene NetRoom.AI_TAKEOVER_MS para volver.
 ##
 ## Una jugada ("a") es {t:"bid", p, v} o {t:"play", p, c:[id, rank, suit]}, donde
 ## p es el asiento en el servidor. Los asientos van en orden de juego ("hacia la derecha").
