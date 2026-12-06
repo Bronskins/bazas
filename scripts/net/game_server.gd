@@ -137,6 +137,12 @@ func _on_text(id: int, text: String, now: int) -> void:
 			var err := room.set_ready(id, bool(msg.get("v", true)))
 			if err != "":
 				_error(id, err)
+		"voice":
+			if room != null:
+				room.set_voice(id, bool(msg.get("on", true)))
+		"rtc":
+			if room != null:
+				room.relay_rtc(id, int(msg.get("to", -1)), msg.get("d"))
 		"bid", "play":
 			if room == null:
 				return
